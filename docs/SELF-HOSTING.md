@@ -14,7 +14,7 @@ The hub is a Firebase project: Auth (email/password), Firestore, one Cloud Funct
 npm i -g firebase-tools@latest
 firebase login
 firebase projects:create <project-id> --display-name "Agents Connect"
-cp .firebaserc.example .firebaserc && sed -i '' 's/<your-project-id>/<project-id>/' .firebaserc
+sed 's/<your-project-id>/<project-id>/' .firebaserc.example > .firebaserc
 firebase apps:create WEB "Agents Connect Web"
 firebase apps:sdkconfig WEB <web-app-id>      # paste the JSON object into web/.env.local as VITE_FIREBASE_CONFIG='{...}'
 firebase deploy --only auth                   # enables email/password (auth block in firebase.json)
@@ -33,7 +33,7 @@ cd functions && npm install && cd ..
 firebase deploy --only functions
 ```
 
-Without `SMTP_URL` email is skipped; push still works. `ALLOWED_EMAILS` restricts which verified accounts may use the hub.
+Set `ALLOWED_EMAILS` to your own address (comma-separated for several): left empty, any verified account in the project can use the hub API with scopes of its own. Without `SMTP_URL` email is skipped; push still works.
 
 ## 3. Build and deploy the web app
 
@@ -42,7 +42,7 @@ cd web && npm install && npm run build && cd ..
 firebase deploy --only hosting
 ```
 
-Web push needs a VAPID key: Firebase console → Project settings → Cloud Messaging → Web Push certificates → Generate key pair, then set `VITE_FIREBASE_VAPID_KEY` in `web/.env.local` and rebuild.
+Web push needs a VAPID key: Firebase console → Project settings → Cloud Messaging → Web Push certificates → Generate key pair, then set `VITE_FIREBASE_VAPID_KEY` in `web/.env.local` and rebuild. Each person then turns push on per device under **Settings**. On an iPhone or iPad, add the web app to the Home Screen first and open it from there: iOS offers web push only to Home Screen apps.
 
 ## 4. Create the first user
 
@@ -71,6 +71,7 @@ For Claude Code channel mode (pushed turns and permission relay) add the marketp
 
 ```bash
 claude plugin marketplace add Paldom/agents-connect   # or /plugin marketplace add in a session
+claude plugin install agents-connect@paldom
 claude --dangerously-load-development-channels plugin:agents-connect@paldom
 ```
 

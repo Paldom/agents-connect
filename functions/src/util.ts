@@ -125,6 +125,23 @@ export function parseNewMessage(input: unknown): NewMessage {
   return msg
 }
 
+/**
+ * True when a stored message is the same request as `m`. An answer binds to what the human read, so a repeated
+ * idempotency key may only return an open question if text, data and options are all unchanged.
+ */
+export function sameRequest(stored: Record<string, unknown>, m: NewMessage): boolean {
+  const q = stored.question as Question | undefined
+  return stored.kind === m.kind && stored.body === m.body && stored.data === m.data
+    && q?.type === m.question?.type && JSON.stringify(q?.options) === JSON.stringify(m.question?.options)
+}
+
+/** True when FCM says the device token itself is dead. `invalid-argument` also means "bad payload"; dropping devices for that would silence every later approval request. */
+export const deadDevice = (e?: { code: string; message: string }) =>
+  e?.code === 'messaging/registration-token-not-registered' || (e?.code === 'messaging/invalid-argument' && /registration token/i.test(e.message))
+
+/** First `n` characters without cutting an emoji in half: half a surrogate pair is not valid text for Firestore or FCM. */
+export const clip = (s: string, n: number) => Array.from(s).slice(0, n).join('')
+
 /** Token channel policy: `*` matches all, `build*` a prefix, `build` exactly. Empty list = all channels. */
 export function channelAllowed(patterns: string[] | undefined, channel: string): boolean {
   if (!patterns || !patterns.length) return true

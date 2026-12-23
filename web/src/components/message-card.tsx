@@ -46,8 +46,10 @@ export function MessageCard({
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
-        <p className="whitespace-pre-wrap break-words text-sm">{perm?.description ?? m.body}</p>
-        {perm?.input_preview && <pre className="overflow-x-auto rounded-md bg-muted p-2 text-xs">{perm.input_preview}</pre>}
+        {/* The body is the question that gets answered: always show it, whatever the sender put in `data`. */}
+        <p className="whitespace-pre-wrap break-words text-sm">{m.body}</p>
+        {perm?.description && !m.body.includes(perm.description) && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{perm.description}</p>}
+        {perm?.input_preview && <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs">{perm.input_preview}</pre>}
         {m.data && !perm && (
           <details className="text-xs">
             <summary className="cursor-pointer text-muted-foreground">data</summary>

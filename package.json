@@ -1,6 +1,6 @@
 {
   "name": "agents-connect",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Agent-to-agent event bus and human-in-the-loop notification hub. CLI + MCP server for agents; Firebase backend.",
   "type": "module",
   "license": "MIT",
@@ -13,6 +13,7 @@
   "files": [
     "bin",
     "src",
+    "!src/*.test.js",
     "skills",
     "plugin",
     "README.md"
@@ -28,11 +29,11 @@
     "deploy": "npm --prefix web run build && firebase deploy"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
-    "zod": "^3.25.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "typescript": "^5.9.2",
-    "@types/node": "^22.15.0"
+    "@types/node": "^22.15.0",
+    "typescript": "^5.9.2"
   }
 }

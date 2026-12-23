@@ -21,11 +21,11 @@ Optional headers: `X-Client: web | cli | mcp | hook` (recorded on answers as `an
 | `GET /channels` | both, scoped | | channels ordered by last message |
 | `GET /agents` | both, scoped | | tokens with access to the scope: `{ name, prefix, lastUsedAt, active }` (active = used in the last 10 minutes) |
 | `GET /messages?channel=&after=&consumer=&limit=&kind=&status=&thread=` | both, scoped | | messages ascending by id, excluding the last 2 s. `after` is an explicit cursor; `consumer=me` (or a name) resumes from that consumer's stored cursor. A `thread` named after a message id includes that root message |
-| `POST /messages` | both, scoped | `{ channel, kind, body, data?, question?, replyTo?, thread?, priority?, tag?, idempotencyKey? }` | the message; `deduplicated: true` when an idempotency key matched |
+| `POST /messages` | both, scoped | `{ channel, kind, body, data?, question?, replyTo?, thread?, priority?, tag?, idempotencyKey? }` | the message; `deduplicated: true` when an idempotency key matched; `409` when the key belongs to a different question |
 | `GET /messages/:id` | both, scoped | | one message |
 | `POST /messages/:id/answer` | human, scoped | `{ value }` | the answered message; `409` if not open |
-| `POST /messages/:id/cancel` | both, scoped | `{ reason?: "cancelled" \| "expired" \| "superseded" }` | `{ id, status: "cancelled", cancelReason }` |
-| `POST /consumers/:channel/ack` | both, scoped | `{ lastId, consumer?: "me" \| name }` | `{ consumer, channel, lastId }`; never moves backwards; ids in the future are rejected |
+| `POST /messages/:id/cancel` | the agent that asked, or a human, scoped | `{ reason?: "cancelled" \| "expired" \| "superseded" }` | `{ id, status: "cancelled", cancelReason }` |
+| `POST /consumers/:channel/ack` | both, scoped | `{ lastId, consumer?: "me" \| name }` | `{ consumer, channel, lastId }`; never moves backwards; ids in the future are rejected. Names starting with `token:` or `user:` are reserved for the caller's own cursor |
 | `GET /pending?consumer=&channels=a,b&ack=` | both, scoped | | `{ answered: Message[], unread: { [channel]: count } }`: this sender's questions resolved (answered or cancelled) after the consumer's watermark, and message counts after each consumer cursor. Read-only unless `ack=1`, which moves the watermark to the newest resolution returned |
 | `GET /tokens` | human | | own tokens without secrets |
 | `POST /tokens` | human | `{ name, scopes: ["*"] \| [scopeId, …], channels?: ["build*", …] }` | `{ token, … }` (the secret is returned once) |
@@ -36,7 +36,7 @@ Optional headers: `X-Client: web | cli | mcp | hook` (recorded on answers as `an
 - `kind`: `event` (default), `notice`, or `question`. For `question`, `question.type` is `confirm` (default), `choice` with `options` (2–20 strings), or `text`. Answer values: boolean or yes/no words for `confirm`, one of the options for `choice`, non-empty text for `text`.
 - `priority`: `urgent`, `normal` (default, not stored), `low`. Questions and `urgent` notices push immediately with high priority; `low` notices never push or email; other notices are pushed at most once per channel per minute, later ones folded into a count.
 - `replyTo` (message id), `thread` (1–128 chars: letters, digits, `. _ : / -`), `tag` (lowercase label such as `status`, `result`, `review_request`).
-- `idempotencyKey` (1–128 printable ASCII), scoped to sender, scope and channel: a repeat returns the earlier message while it is a still-open question (a resolved question is never replayed, so a re-ask cannot inherit an old approval) or, for events and notices, while it is younger than 24 hours. The key is reserved in the same write as the message, so concurrent identical requests yield one message.
+- `idempotencyKey` (1–128 printable ASCII), scoped to sender, scope and channel: a repeat returns the earlier message while it is a still-open question (a resolved question is never replayed, so a re-ask cannot inherit an old approval, and an open one is only returned when `body`, `data` and `question` are unchanged; anything else is a `409`) or, for events and notices, while it is younger than 24 hours. The key is reserved in the same write as the message, so concurrent identical requests yield one message.
 - Server-set: `from`, `createdAt`, `expiresAt` (90 days), `status`, `answer { value, by, at, via }`, `cancelReason`, `resolvedAt` (answer or cancel time), `delivery { push, email, at }` (what the hub attempted after storing a notice or question).
 
 ```json
@@ -60,8 +60,8 @@ Optional headers: `X-Client: web | cli | mcp | hook` (recorded on answers as `an
 
 ## Permission relay convention
 
-Claude Code tool-permission prompts arrive as `confirm` questions on channel `permissions` with `priority: urgent` and `data` = `{ request_id, tool_name, description, input_preview, input_hash? }`. `input_preview` is display text from Claude Code, not the executed arguments; `input_hash` is present only on the hook path, where the hook saw the real tool input.
+Claude Code tool-permission prompts arrive as `confirm` questions on channel `permissions` with `priority: urgent` and `data` = `{ request_id, tool_name, description, input_preview, input_hash? }`. `input_preview` is display text, not the executed arguments: invisible and direction-changing characters are spelled out as `\u{…}`, and an input over 16,000 characters keeps its start and end around a `⋯ N characters not shown ⋯` line. `input_hash` is present only on the hook path, where the hook saw the real tool input.
 
 ## Status codes
 
-`400` validation, `401` missing or invalid token, `403` wrong principal, scope, or channel policy, `404` unknown route, scope, or message, `409` question no longer open or duplicate scope name, `429` more than 120 writes or 20 questions per minute for one token.
+`400` validation, `401` missing, invalid or revoked token, `403` wrong principal, scope, or channel policy, or not the agent that asked, `404` unknown route, scope, or message, `409` question no longer open, idempotency key used for a different question, or duplicate scope name, `429` more than 120 writes or 20 questions per minute for one token.

@@ -42,7 +42,7 @@ export function Scopes() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuGroup>
-                    <DropdownMenuItem variant="destructive" disabled={!!busy} onSelect={() => run(() => api('DELETE', `/v1/scopes/${s.id}`), s.id)}>
+                    <DropdownMenuItem variant="destructive" disabled={!!busy} onSelect={() => confirm(`Delete scope "${s.name}" with all its messages and decisions? This cannot be undone.`) && run(() => api('DELETE', `/v1/scopes/${s.id}`), s.id)}>
                       Delete scope and all messages
                     </DropdownMenuItem>
                   </DropdownMenuGroup>

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ulid, ulidAt, parseNewMessage, parseAnswer, newToken, sha256, channelAllowed } from './util.ts'
+import { ulid, ulidAt, parseNewMessage, parseAnswer, newToken, sha256, channelAllowed, sameRequest, deadDevice, clip } from './util.ts'
 
 test('ulid sorts by time', () => {
   const a = ulid(1000), b = ulid(2000)
@@ -51,4 +51,25 @@ test('channel policy', () => {
   assert.ok(channelAllowed(undefined, 'x')); assert.ok(channelAllowed(['*'], 'x'))
   assert.ok(channelAllowed(['build*'], 'build-42')); assert.ok(!channelAllowed(['build*'], 'deploy'))
   assert.ok(channelAllowed(['deploy', 'ops'], 'ops')); assert.ok(!channelAllowed(['deploy'], 'ops'))
+})
+
+test('an idempotency key only matches the request it was made for', () => {
+  const ask = (x: object = {}) => parseNewMessage({ channel: 'c', kind: 'question', body: 'Delete staging?', data: { db: 'staging' }, question: { type: 'choice', options: ['yes', 'no'] }, ...x })
+  const stored = { ...ask(), status: 'open', from: 'a' }
+  assert.ok(sameRequest(stored, ask()))
+  assert.ok(!sameRequest(stored, ask({ body: 'Delete prod?' })))
+  assert.ok(!sameRequest(stored, ask({ data: { db: 'prod' } })))
+  assert.ok(!sameRequest(stored, ask({ question: { type: 'choice', options: ['no', 'yes'] } })))
+  assert.ok(!sameRequest(stored, ask({ kind: 'event', question: undefined })))
+})
+
+test('a bad payload does not unregister devices', () => {
+  assert.ok(deadDevice({ code: 'messaging/registration-token-not-registered', message: 'Requested entity was not found.' }))
+  assert.ok(deadDevice({ code: 'messaging/invalid-argument', message: 'The registration token is not a valid FCM registration token' }))
+  assert.ok(!deadDevice({ code: 'messaging/invalid-argument', message: 'Request contains an invalid argument.' }))
+  assert.ok(!deadDevice(undefined))
+})
+
+test('clip never cuts an emoji in half', () => {
+  assert.equal(clip('ab😀cd', 3), 'ab😀')
 })

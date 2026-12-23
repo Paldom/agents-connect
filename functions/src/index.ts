@@ -3,14 +3,14 @@ import { setGlobalOptions } from 'firebase-functions/v2'
 import { defineString } from 'firebase-functions/params'
 import * as logger from 'firebase-functions/logger'
 import { initializeApp } from 'firebase-admin/app'
-import { getFirestore, FieldValue, FieldPath, Timestamp, type DocumentReference, type Query } from 'firebase-admin/firestore'
+import { getFirestore, FieldValue, FieldPath, Timestamp, type DocumentReference, type DocumentSnapshot, type Query } from 'firebase-admin/firestore'
 import { getAuth } from 'firebase-admin/auth'
 import { getMessaging } from 'firebase-admin/messaging'
 import type { Response } from 'express'
 import nodemailer from 'nodemailer'
 import {
   HttpError, SCOPE_RE, CHANNEL_RE, ULID_RE, ID_RE, CONSUMER_RE, THREAD_RE, CHANNEL_PATTERN_RE,
-  newToken, sha256, ulid, ulidAt, parseNewMessage, parseAnswer, channelAllowed, type Question, type NewMessage,
+  newToken, sha256, ulid, ulidAt, parseNewMessage, parseAnswer, channelAllowed, sameRequest, deadDevice, clip, type Question, type NewMessage,
 } from './util.ts'
 
 setGlobalOptions({ region: 'europe-west1', maxInstances: 3, memory: '256MiB', timeoutSeconds: 30 })
@@ -58,9 +58,9 @@ async function authenticate(req: Request): Promise<Principal> {
   }
   let decoded
   try {
-    decoded = await getAuth().verifyIdToken(bearer)
+    decoded = await getAuth().verifyIdToken(bearer, true) // true: a disabled account or a password reset ends access now, not when the token expires
   } catch {
-    throw new HttpError(401, 'invalid ID token')
+    throw new HttpError(401, 'invalid or revoked ID token')
   }
   const email = decoded.email ?? ''
   if (!decoded.email_verified) throw new HttpError(403, 'email not verified: open the web app and use "Send verification email", then sign in again')
@@ -145,7 +145,7 @@ async function notifyOwner(scope: Scope, msgId: string, m: NewMessage & { from: 
   const muteUntil = (prefs.mute?.[`${scope.id}/${m.channel}`] as Timestamp | undefined)?.toMillis() ?? 0
   if (m.kind === 'notice' && muteUntil > Date.now()) return none
 
-  let body = m.body.slice(0, 500)
+  let body = clip(m.body, 500)
   if (m.kind === 'notice' && m.priority !== 'urgent') {
     const chRef = db.doc(`scopes/${scope.id}/channels/${m.channel}`)
     const throttled = await db.runTransaction(async (tx) => {
@@ -156,7 +156,7 @@ async function notifyOwner(scope: Scope, msgId: string, m: NewMessage & { from: 
         return true
       }
       const suppressed: number = ch.suppressed ?? 0
-      if (suppressed > 0) body = `${suppressed + 1} new notices on ${m.channel}. Latest: ${body}`.slice(0, 500)
+      if (suppressed > 0) body = clip(`${suppressed + 1} new notices on ${m.channel}. Latest: ${body}`, 500)
       tx.set(chRef, { lastPushAt: Timestamp.now(), suppressed: 0 }, { merge: true })
       return false
     })
@@ -183,9 +183,7 @@ async function notifyOwner(scope: Scope, msgId: string, m: NewMessage & { from: 
         })
         .then((res) => {
           out.push = res.successCount
-          const dead = res.responses.flatMap((r, i) =>
-            r.error && ['messaging/registration-token-not-registered', 'messaging/invalid-argument'].includes(r.error.code) ? [tokens[i]!] : [],
-          )
+          const dead = res.responses.flatMap((r, i) => (deadDevice(r.error) ? [tokens[i]!] : []))
           if (dead.length) return db.doc(`users/${scope.ownerUid}`).update({ fcmTokens: FieldValue.arrayRemove(...dead) })
         })
         .catch((e) => logger.warn('push failed', e)),
@@ -281,12 +279,13 @@ const listAgents: Handler = async ({ req, p }) => {
 
 const consumerRef = (scope: Scope, consumer: string, channel: string) => db.doc(`scopes/${scope.id}/consumers/${channel}|${consumer}`) // '|' is legal in neither name
 
-/** Consumer name from a query/body value: undefined = none, '' or 'me' = this token/user, else validated name. */
+/** Consumer name from a query/body value: undefined = none, '' or 'me' = this token/user, else validated name (never another caller's own cursor). */
 function consumerOf(raw: unknown, p: Principal): string | undefined {
   if (raw === undefined) return undefined
   const c = String(raw)
-  if (c === '' || c === 'me') return p.kind === 'agent' ? `token:${p.hash.slice(0, 12)}` : `user:${p.uid}`
-  if (!CONSUMER_RE.test(c)) throw new HttpError(400, 'invalid consumer (1–64 chars: letters, digits, . _ : -)')
+  const own = p.kind === 'agent' ? `token:${p.hash.slice(0, 12)}` : `user:${p.uid}`
+  if (c === '' || c === 'me' || c === own) return own
+  if (!CONSUMER_RE.test(c) || /^(token|user):/.test(c)) throw new HttpError(400, 'invalid consumer (1–64 chars: letters, digits, . _ : -; token: and user: are reserved)')
   return c
 }
 
@@ -383,18 +382,21 @@ const createMessage: Handler = async ({ req, p }) => {
   // Idempotent retries: same (scope, sender, key, channel) → the earlier message while it is still an open question
   // (never a resolved one: a re-ask must not replay an old approval) or, for events/notices, younger than 24 h.
   const keyRef = m.idempotencyKey ? db.doc(`scopes/${scope.id}/keys/${sha256(`${from}|${m.idempotencyKey}`)}`) : null
-  const replay = async (): Promise<Record<string, unknown> | null> => {
-    const prior = (await keyRef!.get()).get('messageId') as string | undefined
+  const replay = async (key: DocumentSnapshot): Promise<Record<string, unknown> | null> => {
+    const prior = key.get('messageId') as string | undefined
     if (!prior) return null
     const existing = await messages.doc(prior).get()
     if (!existing.exists) return null
     const d = existing.data()!
     if (d.channel !== m.channel) return null
     const fresh = d.kind === 'question' ? d.status === 'open' : Date.now() - d.createdAt.toMillis() < DEDUPE_WINDOW_MS
-    return fresh ? { ...serialize(existing.id, d), deduplicated: true } : null
+    if (!fresh) return null
+    if ((d.kind === 'question' || m.kind === 'question') && !sameRequest(d, m)) throw new HttpError(409, `idempotency key already used for another message that is still open or recent (${existing.id}); use a new key`)
+    return { ...serialize(existing.id, d), deduplicated: true }
   }
-  if (keyRef) {
-    const r = await replay()
+  const keySnap = await keyRef?.get()
+  if (keySnap) {
+    const r = await replay(keySnap)
     if (r) return r
   }
 
@@ -418,20 +420,19 @@ const createMessage: Handler = async ({ req, p }) => {
   batch.set(messages.doc(id), doc)
   batch.set(
     db.doc(`scopes/${scope.id}/channels/${m.channel}`),
-    { name: m.channel, ownerUid: scope.ownerUid, lastMessageAt: doc.createdAt, last: { id, kind: m.kind, from, body: m.body.slice(0, 200) } },
+    { name: m.channel, ownerUid: scope.ownerUid, lastMessageAt: doc.createdAt, last: { id, kind: m.kind, from, body: clip(m.body, 200) } },
     { merge: true },
   )
   if (keyRef) {
-    // Reserve the key atomically with the message; a concurrent identical request loses the race and replays.
-    const prior = await keyRef.get()
-    if (prior.exists) batch.update(keyRef, { messageId: id, createdAt: doc.createdAt }) // stale key from a resolved/expired message
+    // Reserve the key atomically with the message, against the state read above; a concurrent identical request loses the race and replays.
+    if (keySnap?.updateTime) batch.update(keyRef, { messageId: id, createdAt: doc.createdAt }, { lastUpdateTime: keySnap.updateTime }) // stale key from a resolved/expired message
     else batch.create(keyRef, { messageId: id, createdAt: doc.createdAt })
   }
   try {
     await batch.commit()
   } catch (e) {
-    if (keyRef && (e as { code?: number }).code === 6) {
-      const r = await replay()
+    if (keyRef && [6, 9].includes((e as { code?: number }).code ?? 0)) { // ALREADY_EXISTS | FAILED_PRECONDITION: another request took the key
+      const r = await replay(await keyRef.get())
       if (r) return r
     }
     throw e
@@ -483,6 +484,7 @@ const cancelMessage: Handler = async ({ req, p, params }) => {
     if (!snap.exists) throw new HttpError(404, 'message not found')
     requireChannel(p, snap.get('channel'))
     if (snap.get('kind') !== 'question') throw new HttpError(400, 'not a question')
+    if (p.kind === 'agent' && snap.get('from') !== p.name) throw new HttpError(403, 'only the agent that asked, or a human, can cancel this question')
     if (snap.get('status') !== 'open') throw new HttpError(409, `question is already ${snap.get('status')}`)
     const now = Timestamp.now()
     tx.update(ref, { status: 'cancelled', cancelReason: reason, cancelledAt: now, resolvedAt: now, cancelledBy: p.kind === 'agent' ? p.name : p.email })

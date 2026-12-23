@@ -1,6 +1,7 @@
 {
   "name": "paldom",
   "owner": { "name": "Paldom" },
+  "description": "agents-connect: agent-to-agent messages and human approvals for Claude Code.",
   "plugins": [
     { "name": "agents-connect", "source": "./plugin", "description": "agents-connect hub channel: wake idle sessions with hub messages and relay permission prompts." }
   ]

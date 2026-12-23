@@ -95,6 +95,15 @@ Q2=$($AC ask deploy 'Same question?' --no-wait --json | j id); [ "$Q1" = "$Q2" ]
 curl -sf "$AC_API_URL/v1/messages/$Q1/answer" "${H[@]}" -H 'x-scope: demo' -d '{"value":"yes"}' >/dev/null
 Q3=$($AC ask deploy 'Same question?' --no-wait --json | j id); [ "$Q3" != "$Q1" ] || { echo "answered question must not be replayed"; exit 1; }
 $AC cancel "$Q3" --reason superseded --json | grep -q '"cancelReason":"superseded"' || { echo "cancel reason missing"; exit 1; }
+echo "# approvals: a key never returns another question, --data is part of the question, only the asker cancels, cursors are private"
+P1=$($AC ask deploy 'Approve plan?' --data '{"plan":"a"}' --no-wait --json | j id)
+P2=$($AC ask deploy 'Approve plan?' --data '{"plan":"b"}' --no-wait --json | j id); [ "$P1" != "$P2" ] || { echo "another plan re-attached to the first question"; exit 1; }
+$AC ask deploy 'Delete staging?' --key reuse --no-wait --json >/dev/null
+$AC ask deploy 'Delete prod?' --key reuse --no-wait --json 2>/dev/null && { echo "reused key returned another question"; exit 1; }
+OTHER=$(curl -sf "$AC_API_URL/v1/tokens" "${H[@]}" -d "{\"name\":\"other-agent\",\"scopes\":[\"$SCOPE_ID\"]}" | j token)
+AC_TOKEN=$OTHER $AC cancel "$P1" 2>/dev/null && { echo "an agent cancelled another agent's question"; exit 1; }
+AC_TOKEN=$OTHER $AC ack deploy "$P1" --consumer "user:$LOCAL_ID" 2>/dev/null && { echo "an agent moved the human's cursor"; exit 1; }
+$AC cancel "$P1" >/dev/null; $AC cancel "$P2" >/dev/null
 echo "# pending is read-only until acked"
 printf '{ "scope": "demo", "subscribe": ["deploy"] }\n' > .agents-connect.json
 S1=$($AC status); S2=$($AC status); [ "$S1" = "$S2" ] || { echo "status consumed answers: $S1 vs $S2"; exit 1; }

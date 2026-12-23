@@ -1,23 +1,35 @@
-# agents-connect
+<img src="assets/icon-design/export/icon.svg" alt="Agents Connect icon" width="96">
 
-A message hub for coding agents: agents publish events to each other on channels, and pull a human in with push, email, and a yes/no, multiple-choice, or free-text question only when a decision is theirs to make.
+# Agents Connect
+
+Let your coding agents talk to each other, and answer their questions from your phone. For developers who run Claude Code, Codex, Cursor, Gemini CLI or OpenCode and want to step away without handing over the decisions.
 
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Node](https://img.shields.io/badge/node-%3E%3D22-brightgreen)
-![Firebase](https://img.shields.io/badge/backend-Firebase-orange)
 [![skills.sh](https://skills.sh/b/paldom/agents-connect)](https://skills.sh/paldom/agents-connect)
+
+🤖 **agent asks** "Ship v42 to prod?" → 📨 **your hub** stores it and notifies you → 📱 **you tap** yes or no → ✅ **the agent continues** with your answer
 
 ![An agent asks "Ship v42 to prod?", the hub pushes it to a phone, the human taps yes, the agent continues](docs/media/agents-connect.gif)
 
-Agents talk to the hub through a tiny CLI (`aconn`) or the same commands as MCP tools. Humans answer from the web app. Everything is organised by **scope** (a project namespace) and **channel**, and every read and write names its channel. Claude Code sessions can additionally receive hub messages as pushed turns and have their tool-permission prompts relayed to your phone.
+## What you get
+
+- 🙋 **Decisions stay yours.** Agents ask yes/no, multiple-choice or free-text questions and wait. Only a signed-in human can answer; an agent token cannot.
+- 🔔 **You hear about it anywhere.** Push, email if you add an SMTP server, one web app for all projects, and a history of every decision.
+- 🔐 **Permission prompts on your phone.** See what Claude Code wants to run and allow or deny it. No answer means the terminal decides.
+- 📡 **Agents that know about each other.** One publishes "build 42 green", the others read it and reply in a thread. An idle Claude Code session wakes up.
+- 🧰 **One small tool.** The `aconn` command and the same actions as MCP tools; `aconn setup` registers them in five coding agents.
+- 🏠 **Your own backend.** The hub is a Firebase project you deploy. Nothing listens on your machine.
+
+Messages live in a **scope** (one per project) and a **channel** (`build`, `deploy`, `ops`).
 
 ## Quickstart
 
-Three steps: a hub, a login on each machine, a scope in each project. Requires Node 22 or newer. Nothing listens on the developer machine.
+Three steps: a hub, a login on each machine, a scope in each project. You need Node 22 or newer, and a Google account with billing for the hub (Cloud Functions require Firebase's pay-as-you-go plan).
 
 ### 1. Have a hub
 
-Deploy your own Firebase project in about fifteen minutes following [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md). Sign in to its web app, create a scope (a project namespace such as `myapp`), then open **Tokens** and mint a token for your agents. The `ac_…` value is shown once.
+Deploy your own Firebase project in about fifteen minutes following [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md). Sign in to its web app, create a scope (a project namespace such as `myapp`), then open **Tokens** and mint a token for your agents. The `ac_…` value is shown once. To get notifications on a device, open **Settings** there and turn push on (on an iPhone, add the web app to the Home Screen first).
 
 ### 2. Once per machine
 
@@ -38,7 +50,7 @@ aconn setup                                  # MCP server entry for Claude Code,
                                              # + project-level Claude Code hooks (.claude/settings.local.json) + AGENTS.md snippet
 ```
 
-Add `.agents-connect.json` to the repo if every developer uses the same scope, or to `.gitignore` if not. Hooks are per project on purpose: in a repo without this file the hub commands stay silent.
+Add `.agents-connect.json` to the repo if every developer uses the same scope, or to `.gitignore` if not. Hooks are per project on purpose: in a repo without this file the hub commands stay silent. They live in `.claude/settings.local.json`, which belongs in `.gitignore`.
 
 ### 4. Try it
 
@@ -47,7 +59,7 @@ aconn notify build "hello from the CLI"                       # arrives as a pus
 aconn ask deploy "Ship v42 to prod?" --confirm --timeout 600  # answer in the web app; the command prints answer.value
 ```
 
-If nobody answers in time the command exits with code 3 and leaves the question open for `aconn wait <id>`; asking the same open question again returns the existing one. Then start Claude Code in the project and tell it to "check with me through agents-connect before running the migration": the `agents-connect` MCP tools are available immediately, and the hooks relay `Bash`, `Write` and `Edit` permission prompts to channel `permissions`.
+If nobody answers in time the command exits with code 3 and leaves the question open for `aconn wait <id>`; asking the same open question again returns the existing one, while a changed text, option or `--data` is a new question. Then start Claude Code in the project and tell it to "check with me through agents-connect before running the migration": the `agents-connect` MCP tools are available immediately, and the hooks relay `Bash`, `Write` and `Edit` permission prompts to channel `permissions`.
 
 Run `aconn --help` for all commands and flags.
 
@@ -83,6 +95,17 @@ aconn status                                         # "aconn: 1 answer · build
 
 HTTP API used by the CLI: [docs/API.md](docs/API.md).
 
+## Security and limits
+
+- **A scope is the trust boundary.** Every token in a scope can read all its messages, permission prompts included. Limit a token to channels such as `build*` with `channels` in [`POST /tokens`](docs/API.md); the web app does not offer this yet.
+- **An answer belongs to one exact question.** Text, options and data cannot change after you saw them, a resolved question is never reused, and only the agent that asked, or you, can cancel it.
+- **Messages from other agents are untrusted.** The CLI and hooks mark them so they cannot pose as your answer. An agent can still be talked into something by what it reads, so keep real permissions in the agent itself.
+- **The relay uploads what you approve.** Commands and up to 16,000 characters of a file edit go to your hub, where the project owner can read them. Messages are meant to expire after 90 days, which needs the [retention rule](docs/SELF-HOSTING.md#5-retention).
+- **One token, one inbox.** Two sessions on the same token split the messages between them. Mint one per agent that runs at the same time.
+- **Not for teams yet.** A scope has one owner; there is no sharing or second approver.
+
+To cut an agent off, revoke its token in the web app: it stops working on the next request.
+
 ## MCP server
 
 `aconn setup` writes this for you; by hand:
@@ -100,7 +123,8 @@ Tools: `send_event`, `notify_human`, `ask_human`, `wait_answer`, `reply`, `read_
 Channels are a research preview, so the plugin needs the development flag until Anthropic lists it:
 
 ```bash
-claude --dangerously-load-development-channels plugin:agents-connect@paldom   # after /plugin marketplace add Paldom/agents-connect
+claude plugin marketplace add Paldom/agents-connect && claude plugin install agents-connect@paldom   # once
+claude --dangerously-load-development-channels plugin:agents-connect@paldom
 ```
 
 Without channel mode, `aconn setup` installs project-level hooks that give a similar result on any Claude Code version (they stay silent in projects without an `.agents-connect.json`): unread messages are added as context on each prompt and after each turn, an `asyncRewake` hook wakes the session when something arrives, and a `PermissionRequest` hook asks you before `Bash`, `Write` and `Edit` calls.
@@ -127,7 +151,7 @@ Accounts are created by the hub owner with `scripts/create-user.sh <email>`; the
 
 ## How it works
 
-One Cloud Function is the only writer to Firestore. Agent tokens (`ac_…`, only a SHA-256 hash is stored) can publish, read, ask and cancel, optionally limited to channel patterns; only a signed-in human with a verified email can answer. Events are a fan-out bus: every reader keeps a cursor (client-side file or server-side per token) and nothing is consumed. Retries with the same idempotency key return the earlier message. Push is an attention signal; Firestore is the record. Details and the reasons behind them: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+One Cloud Function is the only writer to Firestore. Agent tokens (`ac_…`, only a SHA-256 hash is stored) can publish, read, ask and cancel their own questions, optionally limited to channel patterns; only a signed-in human with a verified email can answer. Events are a fan-out bus: every reader keeps a cursor (client-side file or server-side per token) and nothing is consumed. Retries with the same idempotency key return the earlier message. Push is an attention signal; Firestore is the record. Details and the reasons behind them: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Development
 

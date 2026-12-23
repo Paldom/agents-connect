@@ -8,6 +8,40 @@ export function keyFor(kind, ...parts) {
 }
 
 /**
+ * Text written by someone else, safe to print next to hub output: no terminal control or text-direction characters, and
+ * every further line starts with "  | ", so a body cannot imitate a hub line such as "answered by <owner>: true".
+ * @param {unknown} s
+ */
+export function quote(s) {
+  return String(s ?? '')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\n/g, '\n  | ')
+}
+/** @param {unknown} s */
+export const oneLine = (s) => quote(String(s ?? '').replace(/\s+/g, ' '))
+
+/** Stops text from opening or closing the tags that wrap hub messages in a prompt. @param {string} s */
+export const defuse = (s) => s.replace(/<(?=[\s/]*(?:agents-connect|channel|system-reminder)\b)/gi, '&lt;')
+
+/** The line that reports a resolved question to the agent that asked it. @param {Message} m */
+export function answerLine(m) {
+  const result = m.status === 'answered' ? `: ${quote(m.answer?.value)} (by ${oneLine(m.answer?.by)})` : m.cancelReason ? ` (${m.cancelReason})` : ''
+  return `Your question ${m.id} on ${m.channel} ("${oneLine(m.body.slice(0, 200))}") is ${m.status}${result}`
+}
+
+const MAX_PREVIEW = 16_000
+/**
+ * What a human is asked to approve: invisible and direction-changing characters are spelled out, and a long input keeps
+ * its start and its end around a count of what is missing. @param {string} s
+ */
+export function preview(s) {
+  const t = s.replace(/[\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e007f}]/gu, (c) => `\\u{${c.codePointAt(0)?.toString(16)}}`)
+  const half = MAX_PREVIEW / 2
+  return t.length <= MAX_PREVIEW ? t : `${t.slice(0, half)}\n⋯ ${t.length - MAX_PREVIEW} characters not shown ⋯\n${t.slice(-half)}`
+}
+
+/**
  * @typedef {{ id: string, channel: string, kind: 'event'|'notice'|'question', from: string, body: string, data?: string,
  *   question?: { type: 'confirm'|'choice'|'text', options?: string[] }, status?: 'open'|'answered'|'cancelled',
  *   answer?: { value: string|boolean, by: string, at: string, via?: string }, createdAt: string,
@@ -31,6 +65,9 @@ export class Client {
     const s = settings(flags)
     if (!s.apiUrl) throw new Error('no hub configured: run `aconn login --api-url https://<your-hub>/api` (or set AC_API_URL)')
     if (!s.token) throw new Error(`not logged in to ${s.apiUrl}: run \`aconn login --api-url ${s.apiUrl}\` or set AC_TOKEN`)
+    const u = URL.canParse(s.apiUrl) ? new URL(s.apiUrl) : undefined
+    const local = u?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+    if (u?.protocol !== 'https:' && !local) throw new Error(`refusing to send a token to ${s.apiUrl}: the hub URL must start with https:// (http:// only for localhost)`)
     this.token = s.token
     this.scope = s.scope
     this.apiUrl = s.apiUrl
@@ -87,7 +124,7 @@ export class Client {
     return this.call('GET', `/messages?${params}`)
   }
   /** @param {string} channel @param {string} lastId @param {string} [consumer] */
-  ack(channel, lastId, consumer = 'me') { return this.call('POST', `/consumers/${channel}/ack`, { lastId, consumer }) }
+  ack(channel, lastId, consumer = 'me') { return this.call('POST', `/consumers/${encodeURIComponent(channel)}/ack`, { lastId, consumer }) }
   /**
    * Answers to this sender's questions since the watermark plus unread counts. Read-only unless `ack`, which moves the
    * watermark past the returned answers (use it only when you actually deliver them).
@@ -100,9 +137,9 @@ export class Client {
     return this.call('GET', `/pending?${params}`)
   }
   /** @param {string} id @returns {Promise<Message>} */
-  get(id) { return this.call('GET', `/messages/${id}`) }
+  get(id) { return this.call('GET', `/messages/${encodeURIComponent(id)}`) }
   /** @param {string} id @param {'cancelled'|'expired'|'superseded'} [reason] */
-  cancel(id, reason) { return this.call('POST', `/messages/${id}/cancel`, reason ? { reason } : undefined) }
+  cancel(id, reason) { return this.call('POST', `/messages/${encodeURIComponent(id)}/cancel`, reason ? { reason } : undefined) }
 
   /**
    * Polls until the question is answered/cancelled or timeout. Returns the final message.
